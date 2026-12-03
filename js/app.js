@@ -8,12 +8,13 @@ import {
   pendingReminder, applyScheme, currentScheme, SCHEMES, schemeLabel, hasReminder, nextPlanAfterDelete, mergeExercisesFile, schemeChange,
   suggestIncrease, backupDue, daysSinceBackup, weeksInARow, computeMilestones, liftedComparison, sessionVolume,
   loadOf, barOf, BARS, fmtLoad, signedNum, loadLabel, setUpLoads, MOODS, sessionDataText, thisWeek, closestMilestone, daysBetween, agoText,
-  isDoubleEx, hasRange, rangeText, modeOf, exMode, startOpts, withMode, restartEntry, moveProgression, defaultRange, atTop, doubleReady, lastDone
+  isDoubleEx, hasRange, rangeText, modeOf, exMode, startOpts, withMode, restartEntry, moveProgression, defaultRange, atTop, doubleReady, lastDone,
+  canDrop, dropEntry, hasEmptyReps
 } from './logic.js';
 import { QUOTES } from './quotes.js';
 import { exerciseIconSrc } from './exercise-icons.js';
 
-const VERSION = '1.13.0';
+const VERSION = '1.14.0';
 
 // ======================================================================
 // Store: one in-memory copy of the data, written through to IndexedDB.
@@ -111,11 +112,17 @@ function saveExercise(ex) {
   return db.put('exercises', ex).catch(failed);
 }
 
-// Picks today's quote on the first launch of the day; keeps it until midnight.
+// Picks today's quote when the first workout of the day starts (so days without training use none);
+// keeps it until midnight, for a second workout too.
 function ensureDailyQuote() {
   const prev = state.settings.dailyQuote;
   const next = pickDailyQuote(prev, localDayKey(), QUOTES.length);
   if (next && next !== prev) saveSettings({ dailyQuote: next });
+}
+// Today's quote, once a workout has started today.
+function todaysQuote(settings) {
+  const q = settings.dailyQuote;
+  return settings.showQuote && q && q.date === localDayKey() && QUOTES[q.index] ? QUOTES[q.index] : null;
 }
 
 const getSession = (id) => state.sessions.find((s) => s.id === id);
@@ -380,7 +387,6 @@ async function importFile(file) {
     await db.replaceAll(data);
     const set = await upgradeData(data.exercises, data.plans, data.settings);
     setState({ exercises: set.exercises, plans: set.plans, sessions: data.sessions, settings: set.settings, route: { name: 'home' } });
-    ensureDailyQuote();
     toast('Imported ' + data.exercises.length + ' exercises, ' + data.plans.length + ' plans, ' + data.sessions.length + ' workouts.');
   } catch (err) {
     console.error(err);
@@ -487,6 +493,7 @@ function Home() {
     if (!plan) return;
     if (!plan.items.length) { toast('This plan has no exercises yet. Add some in Plans.'); return; }
     const s = { ...createSession(plan, d.sessions, new Date(), exMap()), bodyWeight: d.settings.bodyWeight ?? null };
+    ensureDailyQuote();
     saveSession(s);
     go({ name: 'workout', id: s.id });
   };
@@ -507,8 +514,7 @@ function Home() {
         </div>
         <${AppFace} size=${84} />
       </div>
-      ${d.settings.showQuote && d.settings.dailyQuote && QUOTES[d.settings.dailyQuote.index]
-        ? html`<p class="quote">${QUOTES[d.settings.dailyQuote.index]}</p>` : null}
+      ${todaysQuote(d.settings) ? html`<p class="quote">${todaysQuote(d.settings)}</p>` : null}
     </div>
     <div class="main" style="gap: 12px; padding-top: 12px">
       ${showBackup ? html`<section class="card card-pad backup-card" aria-label="Backup reminder">
@@ -599,6 +605,13 @@ function Workout({ id }) {
     const first = s && s.entries.slice().sort((a, b) => a.order - b.order).find((e) => e.status === 'open');
     return first ? first.id : null;
   });
+  // The exercise in progress: the one opened last, still marked when its card is closed.
+  const liveRef = useRef(openId);
+  if (openId) liveRef.current = openId;
+  const liveId = liveRef.current;
+  // Done: the card leaves to the right, the next one comes in from below.
+  const [leaving, setLeaving] = useState(null);
+  const [arriving, setArriving] = useState(null);
   const [edit, setEdit] = useState(null);
   const editRef = useRef(null);
   const clearEdit = () => { editRef.current = null; setEdit(null); };
@@ -686,11 +699,25 @@ function Workout({ id }) {
     return n ? n.id : null;
   };
 
+  const reduceMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  // The Done button: the card slides out to the right first (a swipe already moved it).
+  const doneTap = (eid) => {
+    if (leaving) return;
+    const e = latestEntry(eid);
+    if (!e || hasEmptyWeight(e) || hasEmptyReps(e) || reduceMotion()) { markDone(eid, false); return; }
+    setLeaving(eid);
+    setTimeout(() => { setLeaving(null); markDone(eid, false); }, 240);
+  };
   const markDone = (eid, fromSwipe) => {
     const e = latestEntry(eid);
     if (!e) return;
     if (hasEmptyWeight(e)) {
       toast('Enter a weight for every set first.');
+      setOpenId(eid);
+      return;
+    }
+    if (hasEmptyReps(e)) {
+      toast('Enter the reps for every set first.');
       setOpenId(eid);
       return;
     }
@@ -702,7 +729,11 @@ function Workout({ id }) {
       return next;
     });
     clearEdit();
-    if (!fromSwipe) setOpenId(settings.autoAdvance ? after : null);
+    if (!fromSwipe) {
+      const nextId = settings.autoAdvance ? after : null;
+      setOpenId(nextId);
+      if (nextId && !reduceMotion()) { setArriving(nextId); setTimeout(() => setArriving(null), 320); }
+    }
     const exDone = exById[e.exerciseId];
     if (atTop(e, exDone)) toast(exDone.name + ': all sets at ' + exDone.repMax + '. Next time: more weight.');
     // Different sets or reps than the exercise's: offer to update it (asked again only if they change again).
@@ -760,6 +791,16 @@ function Workout({ id }) {
     const before = latestEntry(eid);
     const ex = before && exById[before.exerciseId];
     if (!ex || before.status !== 'open' || modeOf(before) === mode) return;
+    clearEdit();
+    // Drop set: today only, the exercise keeps its own mode.
+    if (mode === 'drop') {
+      patchEntry(eid, (x) => dropEntry(x, state.sessions, id));
+      toast('Drop set for today only. Next time ' + ex.name + ' is ' + (exMode(ex) === 'double' ? 'Double progression' : 'Classic') + ' again.',
+        { label: 'Undo', run: () => patchEntry(eid, () => before) });
+      return;
+    }
+    // Back from a drop set to the exercise's own mode: nothing to save.
+    if (exMode(ex) === mode) { patchEntry(eid, (x) => restartEntry(x, ex, state.sessions, id)); return; }
     const nextEx = withMode(ex, mode);
     saveExercise(nextEx);
     patchEntry(eid, (x) => restartEntry(x, nextEx, state.sessions, id));
@@ -952,6 +993,7 @@ function Workout({ id }) {
     const suggest = !editing && !(inRem && (inRem.dir || inRem.scheme)) && suggestIncrease(d.sessions, e, ex, id);
     // Double progression: reps inside the range first; all sets at the top last time → more weight.
     const dbl = modeOf(e) === 'double' && hasRange(ex);
+    const drop = modeOf(e) === 'drop';
     const ready = dbl && !editing && !(inRem && inRem.dir) ? doubleReady(d.sessions, e, ex, id) : null;
     const lastD = dbl && openId === e.id ? lastDone(d.sessions, e.exerciseId, { excludeSessionId: id, mode: 'double' }) : null;
     // Reaching the top today: shown unless the card already says it is time for more weight.
@@ -964,6 +1006,8 @@ function Workout({ id }) {
     // First time in Double: the Classic weights (if any), reps at the bottom of the range.
     const firstD = dbl && open && e.status === 'open' && !lastD
       ? (lastDone(d.sessions, e.exerciseId, { excludeSessionId: id }) ? 'your Classic weights, reps from ' : 'reps from ') + ex.repMin + '.' : null;
+    // Drop set: the first set of last time, as a reminder.
+    const lastAny = drop && open ? lastDone(d.sessions, e.exerciseId, { excludeSessionId: id }) : null;
     const hasIcon = !!exerciseIconSrc(e.exerciseId);
     const isDone = e.status === 'done';
     const isSkipped = e.status === 'skipped';
@@ -979,6 +1023,9 @@ function Workout({ id }) {
       : hi === 0 ? 'bodyweight' : lo === hi ? fmtNum(lo) + ' kg' : fmtNum(lo) + '–' + fmtNum(hi) + ' kg';
     const reps = e.sets.map((x) => x.reps);
     const rTxt = reps.every((r) => r === reps[0]) ? reps[0] : reps.join('/');
+    const w0 = ws[0], wN = ws[ws.length - 1];
+    const dropTxt = known.length < ws.length ? 'Drop · weight to enter'
+      : 'Drop · ' + (e.sets.length === 1 || w0 === wN ? 'from ' + fmtNum(w0) + ' kg' : fmtNum(w0) + ' → ' + fmtNum(wN) + ' kg');
     const tags = [];
     if (e.kind === 'added') tags.push('Added · today only');
     if (e.kind === 'swapped') tags.push('Replaces ' + ((exById[e.replacesExerciseId] || {}).name || 'planned exercise') + ' · today only');
@@ -986,13 +1033,13 @@ function Workout({ id }) {
 
     return html`<div key=${e.id} class="swipe-wrap" data-entry=${e.id}>
       ${dx > 0 ? html`<div class="swipe-under" style=${'opacity:' + Math.min(1, dx / 90)}><span><${Icon} name="check" sw=${3} /> Done</span></div>` : null}
-      <section class=${'card ex-card' + (open ? ' open' : '') + (open && e.status === 'open' && !editing ? ' live' : '')} style=${'transform: translateX(' + dx + 'px); transition: ' + (dx ? 'none' : 'transform 0.2s ease')}>
+      <section class=${'card ex-card' + (open ? ' open' : '') + (open && e.status === 'open' && !editing ? ' live' : '') + (leaving === e.id ? ' leaving' : '') + (arriving === e.id ? ' arriving' : '')} style=${'transform: translateX(' + dx + 'px); transition: ' + (dx ? 'none' : 'transform 0.2s ease')}>
         <div class=${'ex-top' + (hasIcon ? ' has-icon' : '')}>
         <button class="ex-head" aria-expanded=${open} ...${swipeHandlers(e, canSwipe)}
           onClick=${() => { if (suppressClick.current) return; clearEdit(); setOpenId(open ? null : e.id); }}>
           <div class="ex-head-text">
-            <span class="ex-name">${open && e.status === 'open' && !editing ? html`<span class="live-dot" aria-label="In progress"></span>` : null}${ex.name}${ex.setup ? html`<span class="muted"><${Icon} name="wrench" size=${14} /></span>` : null}</span>
-            <span class="small muted num">${e.sets.length} × ${dbl ? rangeText(ex) : rTxt} · ${wTxt}</span>
+            <span class="ex-name">${liveId === e.id && e.status === 'open' && !editing ? html`<span class="live-dot" aria-label="In progress"></span>` : null}${ex.name}${ex.setup ? html`<span class="muted"><${Icon} name="wrench" size=${14} /></span>` : null}</span>
+            <span class="small muted num">${drop ? dropTxt : html`${e.sets.length} × ${dbl ? rangeText(ex) : rTxt} · ${wTxt}`}</span>
             ${tags.length ? html`<span class="ex-tag">${tags.join(' · ')}</span>` : null}
             ${!open && (inChips.length || suggest || ready) ? html`<span class="rem-chips">
               ${suggest ? html`<span class="rem-chip sug"><${Icon} name="up" size=${12} sw=${2.6} />suggested</span>` : null}
@@ -1008,9 +1055,10 @@ function Workout({ id }) {
           ${isDone ? html`<span class="check-badge"><${Icon} name="check" size=${16} sw=${3} /></span>` : null}
           ${isSkipped ? html`<span class="skip-badge">Skipped</span>` : null}`}
         </button>
-        ${canSwitch ? html`<div class="mode-row"><div class="seg mode-seg" role="radiogroup" aria-label=${'Progression of ' + ex.name}>
-          <button role="radio" aria-checked=${!dbl} class=${!dbl ? 'on' : ''} onClick=${() => switchMode(e.id, 'classic')}>Classic</button>
+        ${canSwitch ? html`<div class="mode-row"><div class=${'seg mode-seg' + (canDrop(ex) || drop ? ' three' : '')} role="radiogroup" aria-label=${'Progression of ' + ex.name}>
+          <button role="radio" aria-checked=${!dbl && !drop} class=${!dbl && !drop ? 'on' : ''} onClick=${() => switchMode(e.id, 'classic')}>Classic</button>
           <button role="radio" aria-checked=${dbl} class=${dbl ? 'on dbl' : ''} onClick=${() => switchMode(e.id, 'double')}>Double</button>
+          ${canDrop(ex) || drop ? html`<button role="radio" aria-checked=${drop} class=${drop ? 'on drop' : ''} onClick=${() => switchMode(e.id, 'drop')}>Drop</button>` : null}
         </div></div>` : null}
         </div>
         ${open ? html`<div class="ex-body">
@@ -1039,6 +1087,7 @@ function Workout({ id }) {
             <span class="tiny muted">Cleared when you tap Done.</span>
           </div>` : null}
           ${firstD ? html`<span class="dp-last small num">First time in Double: ${firstD}</span>` : null}
+          ${lastAny ? html`<span class="dp-last small num">Last time, set 1: ${fmtNum(lastAny.entry.sets[0].weight)} kg × ${lastAny.entry.sets[0].reps}</span>` : null}
           ${lastD ? html`<span class="dp-last small num">Last time: ${lastD.entry.sets.every((x) => x.weight === lastD.entry.sets[0].weight)
             ? fmtLoad(lastD.entry.sets[0].weight, ex) + ' × ' + lastD.entry.sets.map((x) => x.reps).join(' · ')
             : setsText(lastD.entry.sets, ex)}</span>` : null}
@@ -1073,6 +1122,7 @@ function Workout({ id }) {
             const editW = edit && edit.entryId === e.id && edit.i === i && edit.f === 'w';
             const editR = edit && edit.entryId === e.id && edit.i === i && edit.f === 'r';
             const empty = s.weight === null || s.weight === undefined;
+            const noReps = s.reps === null || s.reps === undefined;
             return html`<div key=${i} class="set-grid">
               <span class="set-num">${i + 1}</span>
               <div class=${'stepper' + (empty ? ' empty' : '')}>
@@ -1083,13 +1133,13 @@ function Workout({ id }) {
                   onInput=${onEditInput} onBlur=${commitEdit} onKeyDown=${onEditKey} />
                 <button class="icon-btn" aria-label=${'Increase weight, set ' + (i + 1)} onClick=${() => patchSet(e.id, i, { weight: increase(ex.equipment, latestEntry(e.id).sets[i].weight, settings) })}><${Icon} name="plus" size=${18} sw=${2.2} /></button>
               </div>
-              <div class=${'stepper' + (dbl && s.reps >= ex.repMax ? ' rep-max' : dbl && s.reps < ex.repMin ? ' rep-low' : '')}>
-                <button class="icon-btn" aria-label=${'Fewer reps, set ' + (i + 1)} onClick=${() => patchSet(e.id, i, { reps: Math.max(0, latestEntry(e.id).sets[i].reps - 1) })}><${Icon} name="minus" size=${18} sw=${2.2} /></button>
-                <input class="step-field" inputmode="numeric" enterkeyhint="done" autocomplete="off" aria-label=${'Reps, set ' + (i + 1)}
-                  value=${editR ? edit.draft : String(s.reps)}
-                  onFocus=${(ev) => startEdit(ev, e.id, i, 'r', String(s.reps))}
+              <div class=${'stepper' + (noReps ? ' empty' : '') + (dbl && s.reps >= ex.repMax ? ' rep-max' : dbl && s.reps < ex.repMin ? ' rep-low' : '')}>
+                <button class="icon-btn" aria-label=${'Fewer reps, set ' + (i + 1)} onClick=${() => { const r = latestEntry(e.id).sets[i].reps; if (r !== null && r !== undefined) patchSet(e.id, i, { reps: Math.max(0, r - 1) }); }}><${Icon} name="minus" size=${18} sw=${2.2} /></button>
+                <input class="step-field" inputmode="numeric" enterkeyhint="done" autocomplete="off" aria-label=${'Reps, set ' + (i + 1)} placeholder="reps"
+                  value=${editR ? edit.draft : noReps ? '' : String(s.reps)}
+                  onFocus=${(ev) => startEdit(ev, e.id, i, 'r', noReps ? '' : String(s.reps))}
                   onInput=${onEditInput} onBlur=${commitEdit} onKeyDown=${onEditKey} />
-                <button class="icon-btn" aria-label=${'More reps, set ' + (i + 1)} onClick=${() => patchSet(e.id, i, { reps: latestEntry(e.id).sets[i].reps + 1 })}><${Icon} name="plus" size=${18} sw=${2.2} /></button>
+                <button class="icon-btn" aria-label=${'More reps, set ' + (i + 1)} onClick=${() => patchSet(e.id, i, { reps: (latestEntry(e.id).sets[i].reps || 0) + 1 })}><${Icon} name="plus" size=${18} sw=${2.2} /></button>
               </div>
               ${e.sets.length > 1 ? html`<button class="icon-btn remove-set" aria-label=${'Remove set ' + (i + 1) + ' from today’s log'} onClick=${() => patchEntry(e.id, (x) => ({ ...x, sets: x.sets.filter((_, j) => j !== i) }))}><${Icon} name="x" size=${18} /></button>` : html`<span></span>`}
             </div>`;
@@ -1098,7 +1148,12 @@ function Workout({ id }) {
             <span>All sets at ${ex.repMax}, the top of ${rangeText(ex)}. <strong>Next time: more weight.</strong></span></div>` : null}
           ${setupOpen[e.id] && ex.setup ? html`<div class="note-box"><${Icon} name="wrench" size=${18} /><span>Machine setup: <strong>${ex.setup}</strong></span></div>` : null}
           <div class="act-row" style="margin-top: 6px">
-            <button class="btn" onClick=${() => patchEntry(e.id, (x) => ({ ...x, sets: [...x.sets, { ...x.sets[x.sets.length - 1] }] }))}><${Icon} name="plus" size=${16} sw=${2.2} /> Set</button>
+            <button class="btn" onClick=${() => patchEntry(e.id, (x) => {
+              const lastSet = x.sets[x.sets.length - 1] || { weight: null, reps: null };
+              if (modeOf(x) !== 'drop') return { ...x, sets: [...x.sets, { ...lastSet }] };
+              const w = lastSet.weight === null || lastSet.weight === undefined ? null : decrease(ex.equipment, lastSet.weight, settings, false);
+              return { ...x, sets: [...x.sets, { weight: w, reps: null }] };
+            })}><${Icon} name="plus" size=${16} sw=${2.2} /> Set</button>
             ${e.kind === 'added' ? null : e.kind === 'swapped'
               ? html`<button class="btn" aria-label="Undo swap" onClick=${() => undoSwap(e)}><${Icon} name="swap" size=${16} /> Undo</button>`
               : html`<button class="btn" onClick=${() => setSheet({ mode: 'swap', entryId: e.id, from: ex.name })}><${Icon} name="swap" size=${16} /> Swap</button>`}
@@ -1131,7 +1186,7 @@ function Workout({ id }) {
           </div>` : null}
           ${isDone
             ? html`<button class="btn" data-done=${e.id} style="margin-top: 6px" onClick=${() => patchEntry(e.id, (x) => ({ ...x, status: 'open', doneAt: null }))}>Mark as not done</button>`
-            : html`<button class="btn btn-primary btn-big" data-done=${e.id} style="margin-top: 6px; border-radius: 12px" onClick=${() => markDone(e.id, false)}><${Icon} name="check" sw=${3} /> Done · next exercise</button>`}
+            : html`<button class="btn btn-primary btn-big" data-done=${e.id} style="margin-top: 6px; border-radius: 12px" onClick=${() => doneTap(e.id)}><${Icon} name="check" sw=${3} /> Done · next exercise</button>`}
           `}
         </div>` : null}
       </section>
@@ -1154,8 +1209,7 @@ function Workout({ id }) {
         <div class="bar"><div style=${'width:' + Math.round((handled / Math.max(1, entries.length)) * 100) + '%'}></div></div>
         <span class="small muted num">${handled} / ${entries.length} exercises</span>
       </div>
-      ${settings.showQuote && settings.dailyQuote && QUOTES[settings.dailyQuote.index]
-        ? html`<p class="quote quote-go">${QUOTES[settings.dailyQuote.index]}</p>` : null}
+      ${todaysQuote(settings) ? html`<p class="quote quote-go">${todaysQuote(settings)}</p>` : null}
     </div>
     <div class="main" ref=${mainRef}>
       ${pending.map(card)}
@@ -1557,6 +1611,53 @@ function MonthCalendar({ finished, plans }) {
   </section>`;
 }
 
+// Average heart rate per workout (entered in Your session), one line per plan.
+function HeartChart({ finished, plans }) {
+  const [pick, setPick] = useState(null);
+  const withHr = finished.filter((s) => s.heartRate > 0);
+  const pts = withHr.slice(-16).map((s, i) => ({ i, s, v: s.heartRate }));
+  const series = activePlans(plans).slice(0, 2).map((p) => ({ plan: p, color: planColor(plans, p.id), pts: pts.filter((x) => x.s.planId === p.id) })).filter((x) => x.pts.length);
+  const title = html`<div style="display: flex; justify-content: space-between; align-items: baseline"><span style="font-size: 17px; font-weight: 700">Average heart rate per workout</span><span class="tiny muted">bpm</span></div>`;
+  if (pts.length < 2 || !series.length) {
+    return html`<section class="card card-pad" style="gap: 8px">${title}
+      <span class="small muted">The chart appears after your second workout with a heart rate in Your session.</span></section>`;
+  }
+  const W = 340, H = 172, L = 40, R = 58, T = 12, B = 24;
+  const vals = pts.map((x) => x.v);
+  let lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+  const stepT = [5, 10, 20, 50].find((st) => (Math.ceil(hi / st) - Math.floor(lo / st)) <= 4) || 100;
+  lo = Math.floor(lo / stepT) * stepT; hi = Math.ceil(hi / stepT) * stepT; if (hi === lo) hi = lo + stepT;
+  const ticks = []; for (let t = lo; t <= hi; t += stepT) ticks.push(t);
+  const n = pts.length;
+  const X = (i) => L + 12 + (W - L - R - 12) * (n === 1 ? 0.5 : i / (n - 1));
+  const Y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const ends = series.map((se) => { const last = se.pts[se.pts.length - 1]; return { se, x: X(last.i), y: Y(last.v), v: last.v }; });
+  if (ends.length === 2 && Math.abs(ends[0].y - ends[1].y) < 16) {
+    const [a, b] = ends[0].y <= ends[1].y ? [ends[0], ends[1]] : [ends[1], ends[0]];
+    a.ly = a.y - 6; b.ly = b.y + 14;
+  }
+  const picked = pick !== null ? pts[pick] : null;
+  const pickedPlan = picked ? plans.find((p) => p.id === picked.s.planId) : null;
+  return html`<section class="card card-pad" style="gap: 8px">
+    ${title}
+    <div class="legend">${series.map((se) => html`<span key=${se.plan.id}><span class="legend-line" style=${'background:' + se.color}></span>${planName(se.plan)}</span>`)}</div>
+    <p class="small" style="min-height: 20px; color: var(--text-2)">${picked
+      ? html`<strong>${fmtDate(picked.s.startedAt, true)}</strong> · ${planName(pickedPlan)} · ${picked.v} bpm`
+      : 'Tap a point for its date and bpm.'}</p>
+    <svg viewBox=${'0 0 ' + W + ' ' + H} width="100%" role="img" aria-label=${'Average heart rate of the last ' + n + ' workouts with one, ' + series.map((se) => planName(se.plan) + ' from ' + se.pts[0].v + ' to ' + se.pts[se.pts.length - 1].v + ' bpm').join(', ')}>
+      ${ticks.map((t) => html`<g key=${'t' + t}><line x1=${L} x2=${W - R + 6} y1=${Y(t)} y2=${Y(t)} stroke="rgba(140,175,255,0.12)" stroke-width="1" />
+        <text x=${L - 6} y=${Y(t) + 4} text-anchor="end" font-size="11" fill="var(--muted)">${t}</text></g>`)}
+      ${series.map((se) => html`<polyline key=${'l' + se.plan.id} points=${se.pts.map((x) => X(x.i) + ',' + Y(x.v)).join(' ')} fill="none" stroke=${se.color} stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />`)}
+      ${series.map((se) => se.pts.map((x) => html`<circle key=${'p' + x.i} cx=${X(x.i)} cy=${Y(x.v)} r=${pick === x.i ? 6 : 4.5} fill=${se.color} stroke="var(--card)" stroke-width="2" />`))}
+      ${ends.map((e) => html`<text key=${'e' + e.se.plan.id} x=${e.x + 9} y=${(e.ly ?? e.y + 4)} font-size="12" font-weight="700" fill="var(--text)">${e.se.plan.name} ${e.v}</text>`)}
+      <text x=${L} y=${H - 6} font-size="11" fill="var(--muted)">${fmtDate(pts[0].s.startedAt)}</text>
+      <text x=${W - R + 6} y=${H - 6} text-anchor="end" font-size="11" fill="var(--muted)">${fmtDate(pts[n - 1].s.startedAt)}</text>
+      ${pts.map((x) => html`<circle key=${'h' + x.i} cx=${X(x.i)} cy=${Y(x.v)} r="14" fill="transparent" style="cursor: pointer" onClick=${() => setPick(pick === x.i ? null : x.i)} />`)}
+    </svg>
+    <span class="tiny muted" style="line-height: 1.4">Only workouts with a heart rate in Your session${n < withHr.length ? ' (last ' + n + ')' : ''}.</span>
+  </section>`;
+}
+
 function VolumeChart({ finished, plans }) {
   const [pick, setPick] = useState(null);
   const ctx = volCtx();
@@ -1642,6 +1743,7 @@ function Overview() {
       ${finished.length ? html`
         <${MonthCalendar} finished=${finished} plans=${d.plans} />
         <${VolumeChart} finished=${finished} plans=${d.plans} />
+        <${HeartChart} finished=${finished} plans=${d.plans} />
         <${Milestones} sessions=${d.sessions} />`
         : html`<${EmptyState}><p class="muted">Finish your first workout to see your calendar, volume and milestones here.</p></${EmptyState}>`}
     </div>
@@ -1734,6 +1836,7 @@ function SessionDetail({ id, from }) {
           if (rec) tags.push([rec.kind === 'weight' ? 'New record ' + fmtLoad(rec.value, exById[e.exerciseId]) : 'New record ' + rec.value + ' reps', 'rec']);
           if (e.kind === 'swapped') tags.push(['Replaces ' + name(e.replacesExerciseId), '']);
           if (e.kind === 'added') tags.push(['Added', '']);
+          if (modeOf(e) === 'drop') tags.push(['Drop set', '']);
           if (e.plannedSets && e.sets.length !== e.plannedSets) tags.push([e.sets.length + ' of ' + e.plannedSets + ' sets', 'warn']);
           if (e.appliedScheme) tags.push(['Now ' + e.appliedScheme, '']);
           return html`<div key=${e.id} class="log-row">
@@ -2154,7 +2257,7 @@ function Settings() {
   const toggles = [
     ['keepAwake', 'Keep screen awake', 'The display stays on while a workout is open'],
     ['autoAdvance', 'Auto-advance', 'Open the next exercise after Done or Skip'],
-    ['showQuote', 'Daily quote', 'A new line on Today each day']
+    ['showQuote', 'Daily quote', 'A new line each day you train, from the first workout']
   ];
   return html`<div class="screen">
     <div class="header"><h1 class="title">Settings</h1></div>
@@ -2286,10 +2389,8 @@ async function boot() {
       // Reopen a workout left open (e.g. after the app was closed mid-session).
       route: open ? { name: 'workout', id: open.id } : { name: 'home' }
     });
-    ensureDailyQuote();
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && state.loaded) ensureDailyQuote();
-    });
+    // A workout started today and still open (e.g. the app was closed) keeps today's quote.
+    if (open && localDayKey(new Date(open.startedAt)) === localDayKey()) ensureDailyQuote();
     db.requestPersistence();
   } catch (err) {
     console.error(err);

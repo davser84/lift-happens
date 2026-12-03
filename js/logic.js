@@ -200,7 +200,8 @@ function startFrom(sessions, exerciseId, opts) {
   const mode = opts.mode === 'double' ? 'double' : 'classic';
   const own = lastDone(sessions, exerciseId, { ...base, mode });
   if (own) return { prev: own, own: true };
-  return { prev: mode === 'double' ? lastDone(sessions, exerciseId, { ...base, mode: 'classic' }) : lastDone(sessions, exerciseId, base), own: false };
+  const other = lastDone(sessions, exerciseId, { ...base, mode: mode === 'double' ? 'classic' : 'double' });
+  return { prev: other || lastDone(sessions, exerciseId, base), own: false };
 }
 // Reps to start from: Classic = the plan's (or the given) reps; Double = last time in Double set by set,
 // or the bottom of the range the first time.
@@ -279,7 +280,17 @@ export const isDoubleEx = (ex) => !!(ex && ex.double && hasRange(ex));
 export const exMode = (ex) => (isDoubleEx(ex) ? 'double' : 'classic');
 export const rangeOf = (ex) => (hasRange(ex) ? { min: ex.repMin, max: ex.repMax } : null);
 export const rangeText = (ex) => (hasRange(ex) ? ex.repMin + '–' + ex.repMax : '');
-export const modeOf = (entry) => (entry && entry.mode === 'double' ? 'double' : 'classic');
+export const modeOf = (entry) => (entry && entry.mode === 'double' ? 'double' : entry && entry.mode === 'drop' ? 'drop' : 'classic');
+// Drop set (1.14.0): chosen in a workout for that day only, on machines, cables and dumbbells.
+export const canDrop = (ex) => ['total', 'each'].includes(loadOf(ex));
+// Today's entry as a drop set: one set with the weight of the first set last time (whatever its mode),
+// reps to enter; each set added after it starts one step lighter.
+export function dropEntry(entry, sessions, sessionId) {
+  const prev = lastDone(sessions, entry.exerciseId, { excludeSessionId: sessionId });
+  const w = prev ? prev.entry.sets[0].weight : entry.sets.length ? entry.sets[0].weight : null;
+  return { ...entry, mode: 'drop', sets: [{ weight: w === undefined ? null : w, reps: null }], plannedSets: null, appliedScheme: null, planAsked: null };
+}
+export const hasEmptyReps = (entry) => entry.sets.some((x) => x.reps === null || x.reps === undefined || Number.isNaN(x.reps));
 // Options for starting values of one exercise in its own mode (or the given one).
 export function startOpts(ex, base = {}, mode = exMode(ex)) {
   const m = mode === 'double' && hasRange(ex) ? 'double' : 'classic';
@@ -493,6 +504,7 @@ export function previousSameType(session, sessions) {
 // Uneven reps (e.g. 8, 8, 6) are a tired last set, not a new scheme: then only the set count counts.
 export function schemeChange(entry, ex) {
   if (!entry || !ex || entry.kind !== 'planned' || !entry.sets || !entry.sets.length) return null;
+  if (modeOf(entry) === 'drop') return null;
   // Double progression: reps move inside the range every time; only a different set count is asked about.
   if (modeOf(entry) === 'double') {
     const n = doubleSets(ex);
@@ -515,7 +527,7 @@ export function schemeChange(entry, ex) {
 // weight is already higher than last time.
 export function suggestIncrease(sessions, entry, exercise, currentSessionId) {
   if (!entry || !exercise || entry.kind !== 'planned' || entry.status !== 'open') return false;
-  if (modeOf(entry) === 'double') return false;
+  if (modeOf(entry) !== 'classic') return false;
   if (exercise && exercise.noSuggest) return false;
   const h = exerciseHistory(sessions, entry.exerciseId, { excludeSessionId: currentSessionId, mode: 'classic' });
   if (h.length < 2) return false;

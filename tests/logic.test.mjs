@@ -634,6 +634,30 @@ test('1.13.0: Double progression starts with one weight for every set', async ()
   assert.deepEqual(ss110(withMode(LP, 'classic'), [classic], startOpts(withMode(LP, 'classic'), {})).map((x) => x.weight), [80, 80, 85]);
 });
 
+test('1.14.0: a drop set for today only', async () => {
+  const { modeOf, canDrop, dropEntry, hasEmptyReps, schemeChange, suggestIncrease } = await import('../js/logic.js');
+  assert.equal(modeOf({ mode: 'drop' }), 'drop');
+  assert.deepEqual([canDrop({ load: 'total' }), canDrop({ load: 'each' }), canDrop({ load: 'plates' }), canDrop({ load: 'bodyweight' })], [true, true, false, false]);
+  const classic = sess110('10', [done110('lp', W(80, [8, 8, 8]))]);
+  const dbl = sess110('12', [{ ...done110('lp', [{ weight: 85, reps: 9 }, { weight: 85, reps: 8 }, { weight: 85, reps: 7 }]), mode: 'double' }]);
+  const open = { id: 'x', exerciseId: 'lp', kind: 'planned', status: 'open', mode: 'double', plannedSets: 3, sets: W(85, [9, 8, 7]) };
+  // Set 1 with the weight of the first set last time (whatever the mode), reps to enter.
+  const d = dropEntry(open, [classic, dbl], 'now');
+  assert.deepEqual([d.mode, d.plannedSets, d.sets], ['drop', null, [{ weight: 85, reps: null }]]);
+  assert.equal(hasEmptyReps(d), true);
+  assert.equal(hasEmptyReps({ sets: [{ weight: 85, reps: 10 }, { weight: 80, reps: 6 }] }), false);
+  // No update question, no suggestion for a drop set.
+  const doneDrop = { ...d, status: 'done', sets: [{ weight: 85, reps: 10 }, { weight: 82.5, reps: 7 }, { weight: 80, reps: 5 }] };
+  assert.equal(schemeChange(doneDrop, LP), null);
+  assert.equal(suggestIncrease([classic, classic], { ...open, mode: 'drop' }, withMode(LP, 'classic'), 'now'), false);
+  // Next time Classic and Double start from their own last time, never from the drop set.
+  const dropDay = sess110('14', [doneDrop]);
+  assert.deepEqual(ss110(LP, [classic, dbl, dropDay], startOpts(LP, {})), W(85, [9, 8, 7]));
+  assert.deepEqual(ss110(withMode(LP, 'classic'), [classic, dbl, dropDay], startOpts(withMode(LP, 'classic'), {})), W(80, [8, 8, 8]));
+  // A first time in Classic after only Double and a drop set: the Double weights.
+  assert.deepEqual(ss110(withMode(LP, 'classic'), [dbl, dropDay], startOpts(withMode(LP, 'classic'), {})).map((x) => x.weight), [85, 85, 85]);
+});
+
 test('1.12.0: switching an exercise during a workout, and the one-time move of the Settings switch', () => {
   // A Classic exercise without a range gets one from its reps; the Double sets start equal to the Classic ones.
   const lc = { id: 'lc', name: 'Leg Curl', sets: 4, reps: 12 };
