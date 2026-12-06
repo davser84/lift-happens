@@ -14,7 +14,7 @@ import {
 import { QUOTES } from './quotes.js';
 import { exerciseIconSrc } from './exercise-icons.js';
 
-const VERSION = '1.14.0';
+const VERSION = '1.14.1';
 
 // ======================================================================
 // Store: one in-memory copy of the data, written through to IndexedDB.
@@ -1152,7 +1152,7 @@ function Workout({ id }) {
               const lastSet = x.sets[x.sets.length - 1] || { weight: null, reps: null };
               if (modeOf(x) !== 'drop') return { ...x, sets: [...x.sets, { ...lastSet }] };
               const w = lastSet.weight === null || lastSet.weight === undefined ? null : decrease(ex.equipment, lastSet.weight, settings, false);
-              return { ...x, sets: [...x.sets, { weight: w, reps: null }] };
+              return { ...x, sets: [...x.sets, { weight: w, reps: lastSet.reps === undefined ? null : lastSet.reps }] };
             })}><${Icon} name="plus" size=${16} sw=${2.2} /> Set</button>
             ${e.kind === 'added' ? null : e.kind === 'swapped'
               ? html`<button class="btn" aria-label="Undo swap" onClick=${() => undoSwap(e)}><${Icon} name="swap" size=${16} /> Undo</button>`

@@ -641,10 +641,14 @@ test('1.14.0: a drop set for today only', async () => {
   const classic = sess110('10', [done110('lp', W(80, [8, 8, 8]))]);
   const dbl = sess110('12', [{ ...done110('lp', [{ weight: 85, reps: 9 }, { weight: 85, reps: 8 }, { weight: 85, reps: 7 }]), mode: 'double' }]);
   const open = { id: 'x', exerciseId: 'lp', kind: 'planned', status: 'open', mode: 'double', plannedSets: 3, sets: W(85, [9, 8, 7]) };
-  // Set 1 with the weight of the first set last time (whatever the mode), reps to enter.
+  // Set 1 with the weight and reps of the first set last time (whatever the mode); 1.14.1: reps too.
   const d = dropEntry(open, [classic, dbl], 'now');
-  assert.deepEqual([d.mode, d.plannedSets, d.sets], ['drop', null, [{ weight: 85, reps: null }]]);
-  assert.equal(hasEmptyReps(d), true);
+  assert.deepEqual([d.mode, d.plannedSets, d.sets], ['drop', null, [{ weight: 85, reps: 9 }]]);
+  assert.equal(hasEmptyReps(d), false);
+  // Never done before: weight from today's proposal, reps to enter.
+  const first = dropEntry(open, [], 'now');
+  assert.deepEqual(first.sets, [{ weight: 85, reps: null }]);
+  assert.equal(hasEmptyReps(first), true);
   assert.equal(hasEmptyReps({ sets: [{ weight: 85, reps: 10 }, { weight: 80, reps: 6 }] }), false);
   // No update question, no suggestion for a drop set.
   const doneDrop = { ...d, status: 'done', sets: [{ weight: 85, reps: 10 }, { weight: 82.5, reps: 7 }, { weight: 80, reps: 5 }] };
@@ -652,6 +656,8 @@ test('1.14.0: a drop set for today only', async () => {
   assert.equal(suggestIncrease([classic, classic], { ...open, mode: 'drop' }, withMode(LP, 'classic'), 'now'), false);
   // Next time Classic and Double start from their own last time, never from the drop set.
   const dropDay = sess110('14', [doneDrop]);
+  // A drop set after a drop set starts from that one's set 1.
+  assert.deepEqual(dropEntry(open, [classic, dbl, dropDay], 'now').sets, [{ weight: 85, reps: 10 }]);
   assert.deepEqual(ss110(LP, [classic, dbl, dropDay], startOpts(LP, {})), W(85, [9, 8, 7]));
   assert.deepEqual(ss110(withMode(LP, 'classic'), [classic, dbl, dropDay], startOpts(withMode(LP, 'classic'), {})), W(80, [8, 8, 8]));
   // A first time in Classic after only Double and a drop set: the Double weights.

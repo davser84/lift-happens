@@ -288,7 +288,9 @@ export const canDrop = (ex) => ['total', 'each'].includes(loadOf(ex));
 export function dropEntry(entry, sessions, sessionId) {
   const prev = lastDone(sessions, entry.exerciseId, { excludeSessionId: sessionId });
   const w = prev ? prev.entry.sets[0].weight : entry.sets.length ? entry.sets[0].weight : null;
-  return { ...entry, mode: 'drop', sets: [{ weight: w === undefined ? null : w, reps: null }], plannedSets: null, appliedScheme: null, planAsked: null };
+  // 1.14.1: set 1 also takes the reps of the last time's set 1, whatever its mode (Classic, Double or Drop).
+  const r = prev ? prev.entry.sets[0].reps : null;
+  return { ...entry, mode: 'drop', sets: [{ weight: w === undefined ? null : w, reps: r === undefined || Number.isNaN(r) ? null : r }], plannedSets: null, appliedScheme: null, planAsked: null };
 }
 export const hasEmptyReps = (entry) => entry.sets.some((x) => x.reps === null || x.reps === undefined || Number.isNaN(x.reps));
 // Options for starting values of one exercise in its own mode (or the given one).
