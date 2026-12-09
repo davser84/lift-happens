@@ -5,7 +5,7 @@
 // Bump VERSION whenever any app file changes.
 // Cache names of the regular app all start with 'lift-happens-v' (the beta uses 'lift-happens-beta-').
 const PREFIX = 'lift-happens-v';
-const VERSION = PREFIX + '1.14.1';
+const VERSION = PREFIX + '1.14.2';
 const FILES = [
   './',
   './index.html',
@@ -23,6 +23,7 @@ const FILES = [
   './icons/face.png',
   './icons/face-wink.png',
   './icons/exercises/back-extension.png',
+  './icons/exercises/bench-press.png',
   './icons/exercises/cable-triceps-pushdown.png',
   './icons/exercises/chest-press.png',
   './icons/exercises/deadlift.png',

@@ -28,7 +28,7 @@ Tests: `node --test tests/*.mjs`.
 
 ## Exercise icons
 
-Part of the app, like its logo (not in backups). Pictures: `icons/exercises/<key>.png` (120 × 120 px, transparent).
+Part of the app, like its logo (not in backups). Pictures: `icons/exercises/<key>.png` (256 × 256 px, transparent).
 `js/exercise-icons.js` lists the icon keys and which icon each exercise shows, by the exercise's internal id
 (so renaming keeps the icon). Only exercise ids and icon keys go there, never plans, sets, reps or weights.
 To add one: add the PNG, its key in `ICONS`, the file in `FILES` in `sw.js`, and the exercise id in `ICON_BY_EXERCISE`.

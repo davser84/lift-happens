@@ -13,6 +13,7 @@
 
 export const ICONS = [
   'back-extension',
+  'bench-press',
   'cable-triceps-pushdown',
   'chest-press',
   'deadlift',
@@ -55,7 +56,8 @@ export const ICON_BY_EXERCISE = {
   db_curl: 'dumbbell-biceps-curl',               // Dumbbell Biceps Curl
   leg_curl: 'leg-curl',                          // Leg Curl
   chest_press: 'chest-press',                    // Chest Press
-  smith_squat: 'squat'                           // Smith Machine Squat (added in 1.9.0)
+  smith_squat: 'squat',                          // Smith Machine Squat (added in 1.9.0)
+  '41922878-e36d-4a64-9e81-9f4e415397bf': 'bench-press' // Bench Press (flat; created on the phone)
 };
 
 const KNOWN = new Set(ICONS);
