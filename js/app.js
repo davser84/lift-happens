@@ -14,7 +14,7 @@ import {
 import { QUOTES } from './quotes.js';
 import { exerciseIconSrc } from './exercise-icons.js';
 
-const VERSION = '1.14.2';
+const VERSION = '1.14.3';
 
 // ======================================================================
 // Store: one in-memory copy of the data, written through to IndexedDB.
@@ -409,9 +409,14 @@ async function exportBackup() {
   const name = 'lift-happens-backup.json';
   const text = JSON.stringify(buildExport(state, now), null, 2);
   const file = new File([text], name, { type: 'application/json' });
+  const before = { lastBackup: state.settings.lastBackup || null, backupSnoozeUntil: state.settings.backupSnoozeUntil || null };
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: name });
+      // 1.14.3: iOS often never settles the share promise after "Save to Files", so the backup counts as soon as
+      // the share sheet opens; a cancel (AbortError) takes it back.
+      const shared = navigator.share({ files: [file], title: name });
+      saveSettings({ lastBackup: now.toISOString(), backupSnoozeUntil: null });
+      await shared;
     } else {
       const url = URL.createObjectURL(file);
       const a = document.createElement('a');
@@ -425,9 +430,12 @@ async function exportBackup() {
     saveSettings({ lastBackup: now.toISOString(), backupSnoozeUntil: null });
     toast('Backup ready: ' + name);
   } catch (err) {
+    saveSettings(before);
     if (err && err.name === 'AbortError') return;
     console.error(err);
-    toast('Export failed: ' + (err.message || err));
+    // An earlier share iOS never closed blocks the next one until the app restarts.
+    if (err && (err.name === 'NotAllowedError' || err.name === 'InvalidStateError')) toast('Export blocked by iOS. Close and reopen Lift Happens, then try again.');
+    else toast('Export failed: ' + (err.message || err));
   }
 }
 
